@@ -19,14 +19,11 @@ class Layer():
         self.activation_derivative: any = self.activations[activation]["df"]
         self.z: np.ndarray | None = None
         self.x: np.ndarray | None = None
+        self.N: int = 0
 
-    def init_weights(self, weights_per_node: int):
-        self.W = np.random.rand(weights_per_node, self.node_num) / 2
-        self.B = np.random.rand(self.node_num) / 2
-        weights_signs = np.random.choice([-1, 1], (weights_per_node, self.node_num))
-        bias_signs = np.random.choice([-1, 1], self.node_num)
-        self.W = self.W * weights_signs
-        self.B = self.B * bias_signs
+    def init_weights(self, weights_per_node: int, init_rng: np.random.Generator):
+        self.W = init_rng.uniform(low=-0.5, high=0.5, size=(weights_per_node, self.node_num))
+        self.B = init_rng.uniform(low=-0.5, high=0.5, size=self.node_num)
 
     def sigmoid(self, z) -> np.ndarray:
         return (1 / (1 + np.exp(-z)))
@@ -86,7 +83,8 @@ class MLPClassifier():
             learning_rate: float,
             max_iter: int,
             shuffle: bool = True,
-            hidden_layer_sizes: tuple[int, ...] = (2, 2)):
+            hidden_layer_sizes: tuple[int, ...] = (2, 2),
+            seed: int | None = None):
         
         self.layers: list[Layer] = []
         self.learning_rate: float = learning_rate
@@ -99,9 +97,16 @@ class MLPClassifier():
             "cross_entropy": { "f": self.ce, "df": self.ce_derivative }
         }
 
+        self.seed: int | None = seed
         self.add_layers(hidden_layer_sizes, activation)
         self.loss = None
         self.loss_derivative = None
+
+        seq = np.random.SeedSequence(self.seed)
+        init_seed, shuffle_seed = seq.spawn(2)
+
+        self.init_rng: np.random.Generator = np.random.default_rng(init_seed)
+        self.shuffle_rng: np.random.Generator = np.random.default_rng(shuffle_seed)
 
     def add_layers(self, sizes: tuple[int, ...], activation: str):
         for size in sizes:
@@ -112,7 +117,7 @@ class MLPClassifier():
         eps = 1e-12
         y_p = np.clip(y_predict, eps, 1.0 - eps)
         raw_loss = -y_real * np.log(y_p) - (1.0 - y_real) * np.log(1.0 - y_p)
-        return float(np.mean(raw_loss))
+        return float(np.sum(raw_loss))
 
     def bce_derivative(self, y_real: float, y_predict: float) -> np.ndarray:
         return (y_predict - y_real)
@@ -133,12 +138,69 @@ class MLPClassifier():
 
         X_train, Y_train = train_data
         self.fit_layers(X_train.shape[1], Y_train.shape[1])
+        
+        self.N = len(X_train)
+        batch_size: int = min(self.N, self.batch)
 
+        self.process_training(train_data, valid_data, batch_size)
+
+    def process_training(self, train_data, valid_data, batch_size: int):
+
+        loss_history = []
+        val_loss_history = []
         for i in range(self.epoch):
-            Y_predict = self.process_feedforward(X_train)
-            self.process_backprop(Y_predict, Y_train)
-            if i % 1000 == 0:
-                print(self.loss(Y_train, Y_predict))
+            loss = self.train_epoch(train_data=train_data, batch_size=batch_size)
+            loss_history.append(loss)
+
+            if valid_data is not None:
+                val_loss = self.process_valid_data_feedforward(valid_data)
+                val_loss_history.append(val_loss)
+
+            self.log_perf(i + 1, loss, val_loss)
+
+    def log_perf(self, curr_epoch: int, loss: float, val_loss: float):
+
+        message = f"epoch {curr_epoch}/{self.epoch} - loss: {loss:.4f}"
+        if val_loss:
+            message += f" - val_loss: {val_loss:.4f}"
+        print(message)
+
+    def process_valid_data_feedforward(self, valid_data) -> str:
+        
+        x_valid, y_valid = valid_data
+        y_p = self.process_feedforward(x_valid)
+        loss = self.loss(y_valid, y_p)
+        loss = loss / len(x_valid)
+        
+        return loss
+
+    def train_epoch(self, train_data, batch_size: int):
+        X_train, Y_train = train_data
+
+        loss = 0
+        start_idx = 0
+        p = None
+
+        if self.shuffle:
+            p = self.shuffle_rng.permutation(self.N)
+        
+        while start_idx < self.N:
+            X_batch, Y_batch, start_idx = self.get_next_batch(start_idx, X_train, Y_train, batch_size, p)
+            Y_predict = self.process_feedforward(X_batch)
+            self.process_backprop(Y_predict, Y_batch)
+            loss += self.loss(Y_batch, Y_predict)
+
+        loss = loss / self.N
+        return loss
+
+    def get_next_batch(self, start_idx: int, X: np.ndarray, Y: np.ndarray, batch_size: int, p: np.ndarray | None):
+        end_idx = min(start_idx + batch_size, len(X))
+
+        if p is not None:
+            batch_idx = p[start_idx:end_idx]
+            return (X[batch_idx], Y[batch_idx], end_idx)
+        
+        return (X[start_idx:end_idx], Y[start_idx:end_idx], end_idx)
 
     def get_validation_data(self, train_data, validation_data):
         
@@ -202,7 +264,7 @@ class MLPClassifier():
         weights_per_node = input_shape
     
         for layer in self.layers:
-            layer.init_weights(weights_per_node)
+            layer.init_weights(weights_per_node, self.init_rng)
             weights_per_node = layer.node_num
 
     def process_feedforward(self, X: np.ndarray) -> np.ndarray:
@@ -233,10 +295,11 @@ def main():
         batch_size=4,
         learning_rate=0.7,
         max_iter=10000,
-        hidden_layer_sizes=(2, 2)
+        hidden_layer_sizes=(2, 2),
+        seed=42,
     )
 
-    model.fit(train_data=(X, Y))
+    model.fit(train_data=(X, Y), valid_data=(X, Y))
 
 if __name__ == "__main__":
     main()
