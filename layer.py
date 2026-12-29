@@ -1,5 +1,6 @@
 import pandas as pd
 import numpy as np
+import sys
 
 class Layer():
 
@@ -30,6 +31,12 @@ class Layer():
 
     def sigmoid_derivative(self, z) -> np.ndarray:
         return (self.sigmoid(z) * (1 - self.sigmoid(z)))
+
+    def softmax(self, z) -> np.ndarray:
+        exp_z = np.exp(z)
+        total_sum = np.sum(exp_z)
+        sofmax_z = exp_z / total_sum
+        return (sofmax_z)
 
     def ReLU(self, z: np.ndarray) -> np.ndarray:
         return (np.maximum(0, z))
@@ -102,6 +109,8 @@ class MLPClassifier():
         self.loss = None
         self.loss_derivative = None
 
+        self.class_index: dict[float, int] = {}
+
         seq = np.random.SeedSequence(self.seed)
         init_seed, shuffle_seed = seq.spawn(2)
 
@@ -117,7 +126,8 @@ class MLPClassifier():
         eps = 1e-12
         y_p = np.clip(y_predict, eps, 1.0 - eps)
         raw_loss = -y_real * np.log(y_p) - (1.0 - y_real) * np.log(1.0 - y_p)
-        return float(np.sum(raw_loss))
+        total_loss = float(np.sum(raw_loss))
+        return total_loss
 
     def bce_derivative(self, y_real: float, y_predict: float) -> np.ndarray:
         return (y_predict - y_real)
@@ -137,7 +147,7 @@ class MLPClassifier():
         )
 
         X_train, Y_train = train_data
-        self.fit_layers(X_train.shape[1], Y_train.shape[1])
+        self.fit_layers(X_train, Y_train)
         
         self.N = len(X_train)
         batch_size: int = min(self.N, self.batch)
@@ -243,18 +253,43 @@ class MLPClassifier():
         pair = (X_arr, y_arr)
         return pair
 
-    def fit_layers(self, input_shape: int, output_shape: int):
+    def fit_layers(self, X_train: np.ndarray, Y_train: np.ndarray):
 
-        activation = "softmax"
-        loss = "cross_entropy"
-        if output_shape == 1:
-            activation = "logistic"
-            loss = "binary_cross_entropy"
-
-        output_layer = Layer(nodes_num=output_shape, activation=activation)
+        loss, activation, output_size = self.fit_output_layer(Y_train)
+        output_layer = Layer(nodes_num=output_size, activation=activation)
         self.layers.append(output_layer)
-        self.init_layers_weights(input_shape)
+        self.init_layers_weights(X_train.shape[1])
         self.init_loss(loss)
+
+    def fit_output_layer(self, Y_train: np.ndarray):
+        unique = np.unique(Y_train)
+        n_unique = len(unique)
+
+        activation = "logistic"
+        loss = "binary_cross_entropy"
+        output_size = 1
+
+        if (n_unique > 2):
+            activation = "softmax"
+            loss = "cross_entropy"
+            output_size = n_unique
+            Y_train = self.transform_y(Y_train, unique)
+
+        return loss, activation, output_size
+
+    def transform_y(self, y: np.ndarray, unique: np.ndarray):
+        
+        new_y = np.zeros(shape=(len(y), len(unique)))
+        for i, val in enumerate(unique):
+            self.class_index[val] =  i
+        
+        for i in range(len(y)):
+            col = self.class_index[y[i][0]]
+            new_y[i, col] = 1
+
+        print('y: ', y)
+        print('new_y: ', new_y)
+        sys.exit()
 
     def init_loss(self, loss: str):
         self.loss = self.loss_functions[loss]["f"]
